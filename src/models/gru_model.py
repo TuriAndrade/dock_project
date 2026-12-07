@@ -7,14 +7,14 @@ from torch.nn.utils.rnn import (
     pad_packed_sequence,
 )
 
-from .sequence_embedder import EventEmbedding
+from .sequence_embedder import SequenceEmbedder
 from .sequence_model import SequenceModel
 
 
 class GRUModel(SequenceModel):
     def __init__(
         self,
-        sequence_embedder: EventEmbedding,
+        sequence_embedder: SequenceEmbedder,
         sequence_pooling: str = "last",
         num_layers: int = 1,
         dropout: float = 0.1,

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from .sequence_embedder import SequenceEmbedder
-from .pooling import SequencePooling
+from .sequence_pooling import SequencePooling
 
 
 class SequenceModel(nn.Module, ABC):

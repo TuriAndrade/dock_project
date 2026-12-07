@@ -2,6 +2,6 @@ numpy
 pandas
 scikit-learn
 lightgbm
-xgboost>
+xgboost
 torch
 python-dotenv
