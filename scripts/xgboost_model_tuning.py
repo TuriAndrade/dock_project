@@ -12,6 +12,7 @@ from src.config import (
     DATA_DIR,
     DECISION_TIME,
     DEFAULT_SEED,
+    DEFAULT_EVAL_SEEDS,
     EXPERIMENTS_DIR,
 )
 from src.data.generate_data import get_feature_columns
@@ -31,9 +32,10 @@ def arguments():
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--data-seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    parser.add_argument("--eval-seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--eval-seeds", type=int, nargs="+", default=DEFAULT_EVAL_SEEDS)
     parser.add_argument("--max-processes", type=int, default=4)
     parser.add_argument("--save-dir", type=Path)
+    parser.add_argument("--save-predictions", action="store_true")
     parser.add_argument("--override", action="store_true")
     parser.add_argument("--verbose", action="store_true")
 
@@ -166,7 +168,17 @@ def main():
         )
 
         trainer.fit(X, y)
-        evaluation = trainer.eval(X_test, y_test)
+
+        evaluation = trainer.eval(
+            X_test,
+            y_test,
+            plots_path=save_dir / f"plots_seed_{seed}.pdf",
+            predictions_path=(
+                save_dir / f"predictions_seed_{seed}.npz"
+                if args.save_predictions
+                else None
+            ),
+        )
 
         checkpoint = save_dir / f"model_seed_{seed}.joblib"
         trainer.save(checkpoint)
@@ -198,6 +210,7 @@ def main():
         "data_seed": args.data_seed,
         "tuning_seed": args.seed,
         "eval_seeds": args.eval_seeds,
+        "save_predictions": args.save_predictions,
         "feature_names": get_feature_columns(),
         "decision_time": DECISION_TIME,
         "train_cutoffs": cutoffs[:-1],

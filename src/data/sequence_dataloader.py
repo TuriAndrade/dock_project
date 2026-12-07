@@ -174,6 +174,7 @@ class SequenceDataset(Dataset):
         sample_group=PRETRAINING_SAMPLES_DATASET,
         window_size=SEQUENCE_WINDOW_SIZE,
         cache_size_bytes=H5_CACHE_SIZE_BYTES,
+        sample_indices=None,
     ):
         if window_size is not None and (
             type(window_size) is not int or window_size <= 0
@@ -195,10 +196,41 @@ class SequenceDataset(Dataset):
         self.window_size = window_size
         self.cache_size_bytes = cache_size_bytes
 
-        self._h5 = self._events = self._samples = None
+        self._h5 = self._events = None
 
         with h5py.File(self.h5_path, "r") as h5:
-            self.n_samples = len(h5[sample_group]["cutoff"])
+            group = h5[sample_group]
+            n_samples = len(group["cutoff"])
+
+            if sample_indices is None:
+                self.sample_indices = np.arange(n_samples, dtype=np.int64)
+                selection = slice(None)
+
+            else:
+                indices = np.asarray(sample_indices)
+
+                if indices.ndim != 1 or (
+                    indices.size and not np.issubdtype(indices.dtype, np.integer)
+                ):
+                    raise ValueError("sample_indices must be a 1D integer array.")
+
+                if np.any(indices < 0) or np.any(indices >= n_samples):
+                    raise IndexError("sample_indices out of bounds.")
+
+                self.sample_indices = indices.astype(np.int64, copy=True)
+                selection = self.sample_indices
+
+            self.start_indices = group["start_index"][:][selection]
+            self.end_indices = group["end_index"][:][selection]
+            self.cutoffs = group["cutoff"][:][selection]
+
+            self.targets = (
+                group["target"][:][selection]
+                if sample_group == SUPERVISED_SAMPLES_DATASET
+                else None
+            )
+
+        self.n_samples = len(self.sample_indices)
 
     def _open_h5_if_needed(self):
         if self._h5 is None:
@@ -217,24 +249,17 @@ class SequenceDataset(Dataset):
 
             self._events = {field: group[field] for field in fields}
 
-            group = self._h5[self.sample_group]
-
-            self._samples = {
-                field: group[field] for field in ("start_index", "end_index", "cutoff")
-            }
-
     def close(self):
         if getattr(self, "_h5", None) is not None:
             self._h5.close()
 
-        self._h5 = self._events = self._samples = None
+        self._h5 = self._events = None
 
     def __getstate__(self):
         return {
             **self.__dict__,
             "_h5": None,
             "_events": None,
-            "_samples": None,
         }
 
     def __del__(self):
@@ -244,16 +269,16 @@ class SequenceDataset(Dataset):
         return self.n_samples
 
     def __getitem__(self, index):
-        self._open_h5_if_needed()
-
         index = int(index)
 
         if not 0 <= index < len(self):
             raise IndexError(index)
 
-        start = entity_start = int(self._samples["start_index"][index])
-        end = int(self._samples["end_index"][index])
-        cutoff = self._samples["cutoff"][index]
+        self._open_h5_if_needed()
+
+        start = entity_start = int(self.start_indices[index])
+        end = int(self.end_indices[index])
+        cutoff = self.cutoffs[index]
 
         if self.window_size is not None:
             start = max(start, end - self.window_size)
@@ -279,11 +304,16 @@ class SequenceDataset(Dataset):
             previous_timestamp=previous,
         )
 
-        return {
+        sample = {
             "continuous": continuous,
             "categorical": categorical,
-            "sample_index": index,
+            "sample_index": int(self.sample_indices[index]),
         }
+
+        if self.targets is not None:
+            sample["target"] = float(self.targets[index])
+
+        return sample
 
     def get_dataloader(
         self,
@@ -360,9 +390,17 @@ def collate_sequences(batch):
         padding_value=PAD_ID,
     )
 
-    return {
+    result = {
         "continuous": continuous,
         "categorical": categorical,
         "padding_mask": torch.arange(continuous.size(1))[None, :] >= lengths[:, None],
         "sample_index": torch.tensor([item["sample_index"] for item in batch]),
     }
+
+    if "target" in batch[0]:
+        result["target"] = torch.tensor(
+            [item["target"] for item in batch],
+            dtype=torch.float32,
+        )
+
+    return result

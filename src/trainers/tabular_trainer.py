@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -43,11 +44,48 @@ class TabularTrainer:
 
         return result
 
-    def eval(self, X: np.ndarray, y: np.ndarray) -> dict:
-        return {
-            "metrics": compute_metrics(y, self.model.predict(X)),
+    def eval(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        plots_path: str | Path | None = None,
+        predictions_path: str | Path | None = None,
+    ) -> dict:
+        predictions = self.model.predict(X)
+        metrics = compute_metrics(y, predictions)
+
+        result = {
+            "metrics": metrics,
             "n_samples": len(y),
         }
+
+        if plots_path is not None:
+            from .plots import save_evaluation_plots
+
+            save_evaluation_plots(
+                y,
+                predictions,
+                plots_path,
+                title=type(self.model).__name__,
+                metrics=metrics,
+            )
+
+            result["plots_path"] = str(plots_path)
+
+        if predictions_path is not None:
+            predictions_path = Path(predictions_path)
+            predictions_path.parent.mkdir(parents=True, exist_ok=True)
+
+            with predictions_path.open("wb") as file:
+                np.savez_compressed(
+                    file,
+                    y_true=y,
+                    y_pred=predictions,
+                )
+
+            result["predictions_path"] = str(predictions_path)
+
+        return result
 
     def save(self, path) -> None:
         self.model.save(path)

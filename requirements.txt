@@ -5,3 +5,5 @@ lightgbm
 xgboost
 torch
 python-dotenv
+h5py
+matplotlib

@@ -5,30 +5,15 @@ from math import isfinite
 from pathlib import Path
 
 from ..config import (
-    CUTOFFS,
     DATA_DIR,
     DECISION_TIME,
     DEFAULT_SEED,
-    MAX_CONFIRMATION_DELAY,
-    PREDICTION_HORIZON,
 )
 from ..data.generate_data import get_feature_columns
 from ..data.tabular_dataloader import load_tabular_data
 from ..models import TabularModel
 from ..trainers import TabularTrainer, TabularTrainerConfig
-
-
-def eligible_cutoffs() -> list[int]:
-    cutoffs = sorted(
-        c
-        for c in CUTOFFS
-        if c + PREDICTION_HORIZON + MAX_CONFIRMATION_DELAY <= DECISION_TIME
-    )
-
-    if len(cutoffs) < 2:
-        raise ValueError("At least two eligible cutoffs are required.")
-
-    return cutoffs
+from .utils import eligible_cutoffs
 
 
 def load_tabular_split(data_seed, data_dir, *, final=False):

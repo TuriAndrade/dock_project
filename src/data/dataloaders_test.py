@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from ..config import (
     EVENTS_DATASET,
@@ -139,34 +140,94 @@ def test_preprocessing(data):
 @pytest.mark.parametrize(
     "sample_group",
     [PRETRAINING_SAMPLES_DATASET, SUPERVISED_SAMPLES_DATASET],
+    ids=["ssl", "supervised"],
 )
 @pytest.mark.parametrize("window_size", [None, 8])
-def test_sequential(data, sample_group, window_size):
-    _, csv_path, h5_path, events, _ = data
+@pytest.mark.parametrize("subset", [False, True])
+def test_sequence(data, sample_group, window_size, subset):
+    _, csv_path, h5_path, events, labels = data
 
     samples = pd.read_csv(csv_path / f"{sample_group}.csv")
     preprocessor = EventPreprocessor().load(h5_path)
+
+    supervised = sample_group == SUPERVISED_SAMPLES_DATASET
+
+    sample_indices = (
+        np.array([len(samples) - 1, 0, len(samples) // 2, 0]) if subset else None
+    )
+
+    expected_indices = sample_indices.tolist() if subset else list(range(len(samples)))
 
     dataset = SequenceDataset(
         h5_path,
         preprocessor,
         sample_group,
         window_size=window_size,
+        sample_indices=sample_indices,
     )
 
-    assert len(dataset) == len(samples)
+    assert len(dataset) == len(expected_indices)
+
+    mappings = {
+        field: {
+            value: index + CATEGORY_OFFSET
+            for index, value in enumerate(preprocessor.vocabularies[field])
+        }
+        for field in preprocessor.categorical_fields
+    }
+
+    fraud_ids = labels.loc[labels.is_fraud == 1, "event_id"]
 
     seen = []
 
     try:
         for batch in dataset.get_dataloader(batch_size=4, training=False):
+            batch_size, seq_len, _ = batch["continuous"].shape
+
+            assert batch["continuous"].shape == (
+                batch_size,
+                seq_len,
+                len(preprocessor.continuous_fields),
+            )
+
+            assert batch["categorical"].shape == (
+                batch_size,
+                seq_len,
+                len(preprocessor.categorical_fields),
+            )
+
+            assert batch["padding_mask"].shape == (batch_size, seq_len)
+            assert batch["sample_index"].shape == (batch_size,)
+
+            assert batch["continuous"].dtype == torch.float32
+            assert batch["categorical"].dtype == torch.long
+            assert batch["padding_mask"].dtype == torch.bool
+            assert batch["sample_index"].dtype == torch.long
+
+            assert ("target" in batch) == supervised
+
+            if supervised:
+                assert batch["target"].shape == (batch_size,)
+                assert batch["target"].dtype == torch.float32
+
             for i, index in enumerate(batch["sample_index"].tolist()):
                 row = samples.iloc[index]
 
-                history = events.loc[
-                    (events.entity_id == row.entity_id)
-                    & (events.timestamp <= row.cutoff)
-                ]
+                entity = events.loc[events.entity_id == row.entity_id]
+                history = entity.loc[entity.timestamp <= row.cutoff]
+
+                if supervised:
+                    future = entity.loc[
+                        (entity.timestamp > row.cutoff)
+                        & (entity.timestamp <= row.cutoff + PREDICTION_HORIZON)
+                    ]
+
+                    target = int(future.event_id.isin(fraud_ids).any())
+
+                    assert batch["target"][i].item() == row.target == target
+
+                else:
+                    assert row.cutoff == DECISION_TIME
 
                 t = history.timestamp.to_numpy()
 
@@ -191,12 +252,9 @@ def test_sequential(data, sample_group, window_size):
                 )
 
                 for j, field in enumerate(preprocessor.categorical_fields):
-                    mapping = {
-                        v: k + CATEGORY_OFFSET
-                        for k, v in enumerate(preprocessor.vocabularies[field])
-                    }
-
-                    categorical[:, j] = [mapping.get(v, UNK_ID) for v in history[field]]
+                    categorical[:, j] = [
+                        mappings[field].get(v, UNK_ID) for v in history[field]
+                    ]
 
                 if window_size is not None:
                     continuous = continuous[-window_size:]
@@ -227,4 +285,42 @@ def test_sequential(data, sample_group, window_size):
     finally:
         dataset.close()
 
-    assert seen == list(range(len(samples)))
+    assert seen == expected_indices
+
+
+@pytest.mark.parametrize(
+    "sample_indices,exception",
+    [
+        ([-1], IndexError),
+        ([10**9], IndexError),
+        ([0.5], ValueError),
+        ([[0, 1]], ValueError),
+    ],
+)
+def test_invalid_sample_indices(data, sample_indices, exception):
+    _, _, h5_path, _, _ = data
+    preprocessor = EventPreprocessor().load(h5_path)
+
+    with pytest.raises(exception):
+        SequenceDataset(
+            h5_path,
+            preprocessor,
+            sample_indices=sample_indices,
+        )
+
+
+def test_empty_subset(data):
+    _, _, h5_path, _, _ = data
+    preprocessor = EventPreprocessor().load(h5_path)
+
+    dataset = SequenceDataset(
+        h5_path,
+        preprocessor,
+        sample_indices=[],
+    )
+
+    assert len(dataset) == 0
+    assert list(dataset.get_dataloader(training=False)) == []
+
+    with pytest.raises(IndexError):
+        dataset[0]
