@@ -1,0 +1,93 @@
+"""Bidirectional Transformer for transaction histories."""
+
+import math
+
+import torch
+from torch import nn
+
+from .sequence_embedder import SequenceEmbedder
+from .sequence_model import SequenceModel
+
+
+def sinusoidal_encoding(x: torch.Tensor, base: float = 10000.0) -> torch.Tensor:
+    length, dim = x.shape[-2:]
+
+    positions = torch.arange(length, device=x.device, dtype=torch.float32)
+
+    frequencies = torch.arange(0, dim, 2, device=x.device, dtype=torch.float32)
+
+    frequencies = torch.exp(-math.log(base) * frequencies / dim)
+
+    angles = positions[:, None] * frequencies[None, :]
+
+    pe = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)
+
+    return pe[:, :dim].to(dtype=x.dtype)
+
+
+class TransformerModel(SequenceModel):
+    def __init__(
+        self,
+        sequence_embedder: SequenceEmbedder,
+        sequence_pooling: str = "mean",
+        num_layers: int = 2,
+        num_heads: int = 4,
+        ffn_ratio: int = 4,
+        dropout: float = 0.1,
+        norm_first: bool = True,
+        positional_encoding: str = "none",
+        head_hidden_dim: int | None = None,
+        output_dim: int | None = 1,
+    ) -> None:
+        super().__init__(
+            sequence_embedder=sequence_embedder,
+            dropout=dropout,
+            sequence_pooling=sequence_pooling,
+            head_hidden_dim=head_hidden_dim,
+            output_dim=output_dim,
+        )
+
+        if num_heads < 1 or self.model_dim % num_heads:
+            raise ValueError("model_dim must be divisible by a positive num_heads.")
+
+        if num_layers < 1 or ffn_ratio < 1:
+            raise ValueError("num_layers and ffn_ratio must be positive.")
+
+        if positional_encoding not in ("none", "sinusoidal"):
+            raise ValueError(f"Unknown positional encoding: {positional_encoding}")
+
+        self.positional_encoding = positional_encoding
+
+        self.layers = nn.ModuleList(
+            [
+                nn.TransformerEncoderLayer(
+                    d_model=self.model_dim,
+                    nhead=num_heads,
+                    dim_feedforward=self.model_dim * ffn_ratio,
+                    dropout=dropout,
+                    activation="gelu",
+                    batch_first=True,
+                    norm_first=norm_first,
+                )
+                for _ in range(num_layers)
+            ]
+        )
+
+        self.norm = nn.LayerNorm(self.model_dim) if norm_first else nn.Identity()
+
+    def _contextualize(
+        self,
+        x: torch.Tensor,
+        padding_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        if self.positional_encoding == "sinusoidal":
+            x = x + sinusoidal_encoding(x)
+
+        # Keep one attention key visible for empty histories.
+        attention_mask = padding_mask.clone()
+        attention_mask[:, 0] = False
+
+        for layer in self.layers:
+            x = layer(x, src_key_padding_mask=attention_mask)
+
+        return self.norm(x)

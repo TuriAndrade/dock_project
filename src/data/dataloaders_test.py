@@ -25,7 +25,7 @@ from .generate_data import (
     get_feature_columns,
 )
 from .tabular_dataloader import load_tabular_data
-from .sequential_dataloader import EventPreprocessor, SequenceDataset
+from .sequence_dataloader import EventPreprocessor, SequenceDataset
 
 
 @pytest.fixture(scope="module")
