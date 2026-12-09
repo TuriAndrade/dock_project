@@ -58,7 +58,7 @@ def arguments():
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--num-workers", type=int, default=DEFAULT_NUM_WORKERS)
-    parser.add_argument("--max-processes", type=int, default=10)
+    parser.add_argument("--max-processes", type=int, default=20)
     parser.add_argument("--gpu-ids", type=int, nargs="+")
     parser.add_argument("--epochs", type=int, default=500)
     parser.add_argument("--save-interval", type=int, default=100)

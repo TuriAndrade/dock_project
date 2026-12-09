@@ -54,7 +54,7 @@ def arguments():
     parser.add_argument("--pretraining-dir", type=Path)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--eval-seeds", type=int, nargs="+", default=DEFAULT_EVAL_SEEDS)
-    parser.add_argument("--checkpoints", choices=("last", "all"), default="all")
+    parser.add_argument("--checkpoints", choices=("last", "all"), default="last")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
     parser.add_argument("--heads", nargs="+", choices=HEADS, default=HEADS)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
