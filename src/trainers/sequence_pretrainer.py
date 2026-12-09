@@ -164,7 +164,13 @@ class SequencePretrainer:
 
             z_a, z_b = z.float().chunk(2, dim=0)
 
-            loss, metrics = self.objective(z_a, z_b)
+            loss, metrics = self.objective(
+                z_a,
+                z_b,
+                continuous=continuous,
+                categorical=categorical,
+                padding_mask=padding_mask,
+            )
 
             with torch.no_grad():
                 metrics = {

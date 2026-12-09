@@ -207,13 +207,22 @@ class SequencePretraining:
                 model_params=model_params,
             )
 
+            objective = self.objective_cls(
+                preprocessor=preprocessor,
+                **self.objective_params,
+            )
+
             projector_params = {
                 **self.projector_params,
                 "input_dim": encoder.embedding_dim,
+                "output_dim": getattr(
+                    objective,
+                    "output_dim",
+                    self.projector_params.get("output_dim", 64),
+                ),
             }
 
             projector = ProjectionHead(**projector_params)
-            objective = self.objective_cls(**self.objective_params)
 
             trainer_params = {
                 **self.trainer_params,

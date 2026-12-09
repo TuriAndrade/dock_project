@@ -13,7 +13,7 @@ from src.config import (
     PRETRAINING_DIR,
 )
 from src.models import TransformerModel
-from src.trainers import InfoNCELoss, VICRegLoss
+from src.trainers import InfoNCELoss, VICRegLoss, BehaviorStatisticsLoss
 from src.tuning import (
     SequencePretraining,
     Trial,
@@ -27,7 +27,7 @@ GRID = {
     "model_dim": [32, 64, 128],
     "num_layers": [1, 2, 4],
     "lr": [3e-4, 1e-3],
-    "objective": ["infonce", "vicreg"],
+    "objective": ["infonce", "vicreg", "statistics"],
 }
 
 OBJECTIVES = {
@@ -45,6 +45,17 @@ OBJECTIVES = {
             "covariance_weight": 1.0,
             "gamma": 1.0,
             "eps": 1e-4,
+        },
+    ),
+    "statistics": (
+        BehaviorStatisticsLoss,
+        {
+            "rate_weight": 1.0,
+            "mean_weight": 1.0,
+            "variance_weight": 1.0,
+            "channel_weight": 1.0,
+            "mcc_weight": 1.0,
+            "eps": 1e-6,
         },
     ),
 }
