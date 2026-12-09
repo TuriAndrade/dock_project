@@ -17,7 +17,7 @@ from ..config import (
     DEFAULT_NUM_WORKERS,
     SUPERVISED_SAMPLES_DATASET,
 )
-from ..data.sequence_dataloader import (
+from ..data import (
     get_h5_path,
     EventPreprocessor,
     SequenceDataset,

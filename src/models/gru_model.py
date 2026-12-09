@@ -9,6 +9,7 @@ from torch.nn.utils.rnn import (
 
 from .sequence_embedder import SequenceEmbedder
 from .sequence_model import SequenceModel
+from .lora import register_lora
 
 
 class GRUModel(SequenceModel):
@@ -60,3 +61,40 @@ class GRUModel(SequenceModel):
         )
 
         return x
+
+    def apply_lora(
+        self,
+        rank=4,
+        alpha=None,
+        targets=("ih", "hh"),
+        gates=("r", "z", "n"),
+    ):
+        """Apply gate-wise LoRA to selected recurrent projections."""
+
+        targets = tuple(targets)
+        gates = tuple(gates)
+
+        if (
+            not targets
+            or len(set(targets)) != len(targets)
+            or set(targets) - {"ih", "hh"}
+        ):
+            raise ValueError("Invalid GRU LoRA targets.")
+
+        if not gates or len(set(gates)) != len(gates) or set(gates) - {"r", "z", "n"}:
+            raise ValueError("Invalid GRU gate targets.")
+
+        blocks = tuple(i for i, name in enumerate(("r", "z", "n")) if name in gates)
+
+        specs = [
+            (
+                self.gru,
+                f"weight_{target}_l{layer}",
+                3,
+                blocks,
+            )
+            for layer in range(self.gru.num_layers)
+            for target in targets
+        ]
+
+        return register_lora(self, specs, rank=rank, alpha=alpha)

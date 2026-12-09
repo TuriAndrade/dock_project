@@ -15,18 +15,19 @@ from src.config import (
     DEFAULT_EVAL_SEEDS,
     DEFAULT_BATCH_SIZE,
     DEFAULT_NUM_WORKERS,
-    EXPERIMENTS_DIR,
+    TUNING_DIR,
 )
 from src.models import TransformerModel
-from src.trainers import SequenceTrainer, SequenceTrainerConfig
-from src.tuning.tabular_training import eligible_cutoffs
-from src.tuning.sequence_training import (
+from src.trainers import SequenceTrainer, SequenceTrainerConfig, save_loss_plots
+from src.tuning import (
+    eligible_cutoffs,
     SequenceTraining,
     seed_everything,
     load_sequence_split,
     build_sequence_model,
+    Trial,
+    TuningLauncher,
 )
-from src.tuning.tuning_launcher import Trial, TuningLauncher
 
 
 MODEL_NAME = "transformer"
@@ -50,7 +51,7 @@ def arguments():
     parser.add_argument("--eval-seeds", type=int, nargs="+", default=DEFAULT_EVAL_SEEDS)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--num-workers", type=int, default=DEFAULT_NUM_WORKERS)
-    parser.add_argument("--max-processes", type=int, default=4)
+    parser.add_argument("--max-processes", type=int, default=10)
     parser.add_argument("--gpu-ids", type=int, nargs="+")
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=10)
@@ -207,7 +208,7 @@ def main():
 
     save_dir = (
         args.save_dir
-        or EXPERIMENTS_DIR
+        or TUNING_DIR
         / MODEL_NAME
         / f"data_seed_{args.data_seed}"
         / f"tuning_seed_{args.seed}"
@@ -334,6 +335,12 @@ def main():
     round2 = run_round(configurations, round_id=2)
 
     best = select_best([best_model, *round2])
+
+    save_loss_plots(
+        best["history"],
+        save_dir / "losses.pdf",
+        title=f"{MODEL_NAME.upper()} - Best Tuning Trial",
+    )
 
     # Final refitting on all mature labels.
     final_params = {

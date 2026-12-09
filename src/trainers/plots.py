@@ -155,3 +155,57 @@ def save_evaluation_plots(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     fig.savefig(path)
+
+
+def plot_losses(
+    history: list[dict],
+    ax: Axes,
+) -> None:
+    epochs = [entry["epoch"] for entry in history]
+    train_losses = [entry["train_loss"] for entry in history]
+
+    has_validation = all(entry.get("val_loss") is not None for entry in history)
+
+    ax.plot(
+        epochs,
+        train_losses,
+        label="Training loss",
+    )
+
+    if has_validation:
+        ax.plot(
+            epochs,
+            [entry["val_loss"] for entry in history],
+            label="Validation loss",
+        )
+
+    ax.set(
+        title=("Training and Validation Loss" if has_validation else "Training Loss"),
+        xlabel="Epoch",
+        ylabel="Loss",
+    )
+
+    ax.grid(alpha=0.2)
+    ax.legend()
+
+
+def save_loss_plots(
+    history: list[dict],
+    path: str | Path,
+    title: str | None = None,
+) -> None:
+    if not history:
+        raise ValueError("Cannot plot an empty training history.")
+
+    fig = Figure(figsize=(8, 5), layout="constrained")
+    ax = fig.subplots()
+
+    plot_losses(history, ax)
+
+    if title is not None:
+        fig.suptitle(title)
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig.savefig(path)

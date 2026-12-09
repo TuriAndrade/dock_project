@@ -13,6 +13,9 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 DATA_DIR = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
 EXPERIMENTS_DIR = PROJECT_ROOT / os.getenv("EXPERIMENTS_DIR", "experiments")
+TUNING_DIR = EXPERIMENTS_DIR / "tuning"
+PRETRAINING_DIR = EXPERIMENTS_DIR / "pretraining"
+ADAPTATION_DIR = EXPERIMENTS_DIR / "adaptation"
 
 
 # ---------------------------------------------------------------------
@@ -129,3 +132,5 @@ DEFAULT_PREFETCH_FACTOR = 2
 DEFAULT_PERSISTENT_WORKERS = False
 DEFAULT_PIN_MEMORY = False
 DEFAULT_MULTIPROCESSING_CONTEXT = "spawn"
+PRETRAINING_VIEW_SIZE = 30
+MIN_PRETRAINING_VIEW_SIZE = 8

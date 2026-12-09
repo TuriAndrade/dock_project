@@ -7,6 +7,7 @@ from torch import nn
 
 from .sequence_embedder import SequenceEmbedder
 from .sequence_model import SequenceModel
+from .lora import register_lora
 
 
 def sinusoidal_encoding(x: torch.Tensor, base: float = 10000.0) -> torch.Tensor:
@@ -91,3 +92,39 @@ class TransformerModel(SequenceModel):
             x = layer(x, src_key_padding_mask=attention_mask)
 
         return self.norm(x)
+
+    def apply_lora(
+        self,
+        rank=4,
+        alpha=None,
+        targets=("q", "v"),
+    ):
+        """Apply LoRA to selected attention and FFN projections."""
+
+        targets = tuple(targets)
+
+        if (
+            not targets
+            or len(set(targets)) != len(targets)
+            or set(targets) - {"q", "k", "v", "o", "ffn1", "ffn2"}
+        ):
+            raise ValueError("Invalid Transformer LoRA targets.")
+
+        blocks = tuple(i for i, name in enumerate(("q", "k", "v")) if name in targets)
+
+        specs = []
+
+        for layer in self.layers:
+            if blocks:
+                specs.append((layer.self_attn, "in_proj_weight", 3, blocks))
+
+            if "o" in targets:
+                specs.append((layer.self_attn.out_proj, "weight", 1, (0,)))
+
+            if "ffn1" in targets:
+                specs.append((layer.linear1, "weight", 1, (0,)))
+
+            if "ffn2" in targets:
+                specs.append((layer.linear2, "weight", 1, (0,)))
+
+        return register_lora(self, specs, rank=rank, alpha=alpha)

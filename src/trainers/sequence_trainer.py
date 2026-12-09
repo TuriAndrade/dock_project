@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
+from torch.nn.utils import parametrize
 
 from ..models import SequenceModel
 from .metrics import compute_metrics
@@ -104,6 +105,12 @@ class SequenceTrainer:
         self.model = config.model.to(self.device)
         self.loss_fn = nn.BCEWithLogitsLoss()
 
+        head_params = {id(p) for p in self.model.head.parameters()}
+
+        self.encoder_frozen = not any(
+            p.requires_grad for p in self.model.parameters() if id(p) not in head_params
+        )
+
     def _autocast(self):
         return (
             torch.autocast("cuda", dtype=torch.bfloat16)
@@ -120,7 +127,12 @@ class SequenceTrainer:
         collect_predictions=False,
     ):
         training = optimizer is not None
+
         self.model.train(training)
+
+        if training and self.encoder_frozen:
+            self.model.eval()
+            self.model.head.train()
 
         cfg = self.config
         n_batches = len(loader)
@@ -157,7 +169,7 @@ class SequenceTrainer:
                 if not n:
                     raise ValueError("Empty batch.")
 
-                with self._autocast():
+                with self._autocast(), parametrize.cached():
                     logits = (
                         self.model(
                             categorical,

@@ -13,17 +13,20 @@ from src.config import (
     DECISION_TIME,
     DEFAULT_SEED,
     DEFAULT_EVAL_SEEDS,
-    EXPERIMENTS_DIR,
+    TUNING_DIR,
 )
-from src.data.generate_data import get_feature_columns
+from src.data import get_feature_columns
 from src.models import LightGBMModel
 from src.trainers import TabularTrainer, TabularTrainerConfig
-from src.tuning.tabular_training import (
+from src.tuning import (
     TabularTraining,
     eligible_cutoffs,
     load_tabular_split,
+    Trial,
+    TuningLauncher,
 )
-from src.tuning.tuning_launcher import Trial, TuningLauncher
+
+MODEL_NAME = "lightgbm"
 
 
 def arguments():
@@ -33,7 +36,7 @@ def arguments():
     parser.add_argument("--data-seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--eval-seeds", type=int, nargs="+", default=DEFAULT_EVAL_SEEDS)
-    parser.add_argument("--max-processes", type=int, default=4)
+    parser.add_argument("--max-processes", type=int, default=10)
     parser.add_argument("--save-dir", type=Path)
     parser.add_argument("--save-predictions", action="store_true")
     parser.add_argument("--override", action="store_true")
@@ -63,8 +66,8 @@ def main():
 
     save_dir = (
         args.save_dir
-        or EXPERIMENTS_DIR
-        / "lightgbm"
+        or TUNING_DIR
+        / MODEL_NAME
         / f"data_seed_{args.data_seed}"
         / f"tuning_seed_{args.seed}"
     ).resolve()

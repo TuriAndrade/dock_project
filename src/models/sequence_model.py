@@ -81,3 +81,6 @@ class SequenceModel(nn.Module, ABC):
         padding_mask: torch.Tensor,
     ) -> torch.Tensor:
         return self.head(self.encode(categorical, continuous, padding_mask))
+
+    def apply_lora(self, rank=4, alpha=None, **kwargs):
+        raise NotImplementedError(f"LoRA is not implemented for {type(self).__name__}.")

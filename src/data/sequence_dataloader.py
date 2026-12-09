@@ -268,20 +268,8 @@ class SequenceDataset(Dataset):
     def __len__(self):
         return self.n_samples
 
-    def __getitem__(self, index):
-        index = int(index)
-
-        if not 0 <= index < len(self):
-            raise IndexError(index)
-
+    def _read_sequence(self, start, end, cutoff, entity_start):
         self._open_h5_if_needed()
-
-        start = entity_start = int(self.start_indices[index])
-        end = int(self.end_indices[index])
-        cutoff = self.cutoffs[index]
-
-        if self.window_size is not None:
-            start = max(start, end - self.window_size)
 
         rows = slice(start, end)
 
@@ -304,11 +292,26 @@ class SequenceDataset(Dataset):
             previous_timestamp=previous,
         )
 
-        sample = {
+        return {
             "continuous": continuous,
             "categorical": categorical,
-            "sample_index": int(self.sample_indices[index]),
         }
+
+    def __getitem__(self, index):
+        index = int(index)
+
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+
+        start = entity_start = int(self.start_indices[index])
+        end = int(self.end_indices[index])
+        cutoff = self.cutoffs[index]
+
+        if self.window_size is not None:
+            start = max(start, end - self.window_size)
+
+        sample = self._read_sequence(start, end, cutoff, entity_start)
+        sample["sample_index"] = int(self.sample_indices[index])
 
         if self.targets is not None:
             sample["target"] = float(self.targets[index])
@@ -371,11 +374,14 @@ class SequenceDataset(Dataset):
             shuffle=shuffle if sampler is None else False,
             drop_last=drop_last,
             pin_memory=pin_memory,
-            collate_fn=collate_sequences,
+            collate_fn=self._get_collate_fn(),
             persistent_workers=persistent_workers and num_workers > 0,
             generator=torch.Generator().manual_seed(seed + rank),
             **worker_kwargs,
         )
+
+    def _get_collate_fn(self):
+        return collate_sequences
 
 
 def collate_sequences(batch):

@@ -9,8 +9,7 @@ from ..config import (
     DECISION_TIME,
     DEFAULT_SEED,
 )
-from ..data.generate_data import get_feature_columns
-from ..data.tabular_dataloader import load_tabular_data
+from ..data import get_feature_columns, load_tabular_data
 from ..models import TabularModel
 from ..trainers import TabularTrainer, TabularTrainerConfig
 from .utils import eligible_cutoffs
