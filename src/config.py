@@ -13,6 +13,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 DATA_DIR = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
 EXPERIMENTS_DIR = PROJECT_ROOT / os.getenv("EXPERIMENTS_DIR", "experiments")
+RESULTS_DIR = PROJECT_ROOT / os.getenv("RESULTS_DIR", "results")
 TUNING_DIR = EXPERIMENTS_DIR / "tuning"
 PRETRAINING_DIR = EXPERIMENTS_DIR / "pretraining"
 ADAPTATION_DIR = EXPERIMENTS_DIR / "adaptation"
