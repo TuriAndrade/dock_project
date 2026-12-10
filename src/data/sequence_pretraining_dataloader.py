@@ -5,26 +5,30 @@ import random
 import numpy as np
 
 from ..config import (
+    DATA_DIR,
+    DEFAULT_SEED,
+    DEFAULT_DATA_FRACTION,
     H5_CACHE_SIZE_BYTES,
     PRETRAINING_SAMPLES_DATASET,
     PRETRAINING_VIEW_SIZE,
     MIN_PRETRAINING_VIEW_SIZE,
 )
-from .sequence_dataloader import (
-    SequenceDataset,
-    collate_sequences,
-)
+from .sequence_dataloader import SequenceDataset, collate_sequences
+from .utils import subsample_indices
 
 
 class SequencePretrainingDataset(SequenceDataset):
+    sample_group = PRETRAINING_SAMPLES_DATASET
+
     def __init__(
         self,
-        h5_path,
-        preprocessor,
+        data_dir=DATA_DIR,
+        data_seed=DEFAULT_SEED,
+        data_fraction=DEFAULT_DATA_FRACTION,
+        subset_seed=DEFAULT_SEED,
         view_size=PRETRAINING_VIEW_SIZE,
         min_view_size=MIN_PRETRAINING_VIEW_SIZE,
         cache_size_bytes=H5_CACHE_SIZE_BYTES,
-        sample_indices=None,
     ):
         if (
             type(view_size) is not int
@@ -34,30 +38,30 @@ class SequencePretrainingDataset(SequenceDataset):
             raise ValueError("Require integer sizes: 1 <= min_view_size <= view_size.")
 
         super().__init__(
-            h5_path,
-            preprocessor,
-            sample_group=PRETRAINING_SAMPLES_DATASET,
+            data_dir=data_dir,
+            data_seed=data_seed,
             window_size=None,
             cache_size_bytes=cache_size_bytes,
-            sample_indices=sample_indices,
         )
 
         self.view_size = view_size
 
-        # Keep only entities with enough events for two disjoint views.
         valid = self.end_indices - self.start_indices >= 2 * min_view_size
 
-        self.sample_indices = self.sample_indices[valid]
-        self.start_indices = self.start_indices[valid]
-        self.end_indices = self.end_indices[valid]
-        self.cutoffs = self.cutoffs[valid]
+        selection = subsample_indices(
+            np.flatnonzero(valid),
+            data_fraction=data_fraction,
+            seed=subset_seed,
+        )
+
+        self.sample_indices = self.sample_indices[selection]
+        self.start_indices = self.start_indices[selection]
+        self.end_indices = self.end_indices[selection]
+        self.cutoffs = self.cutoffs[selection]
         self.n_samples = len(self.sample_indices)
 
         if self.n_samples < 2:
             raise ValueError("Pretraining requires at least two eligible entities.")
-
-        if len(np.unique(self.sample_indices)) != self.n_samples:
-            raise ValueError("Pretraining samples must be unique.")
 
     def __getitem__(self, index):
         index = int(index)

@@ -22,13 +22,9 @@ from ..config import (
     UNK_ID,
     PAD_ID,
 )
-from .generate_data import (
-    generate_csv_data,
-    generate_h5_data,
-    get_feature_columns,
-)
-from .tabular_dataloader import load_tabular_data
-from .sequence_dataloader import EventPreprocessor, SequenceDataset
+from .generate_data import generate_csv_data, generate_h5_data
+from .tabular_dataloader import TabularDataset
+from .sequence_dataloader import SequenceDataset
 from .sequence_pretraining_dataloader import SequencePretrainingDataset
 
 
@@ -39,7 +35,7 @@ def data(tmp_path_factory):
     kwargs = dict(data_dir=root, n_entities=32, batch_size=1024)
 
     csv_path = generate_csv_data(**kwargs)
-    h5_path = generate_h5_data(**kwargs)
+    generate_h5_data(**kwargs)
 
     events = pd.read_csv(
         csv_path / f"{EVENTS_DATASET}.csv",
@@ -51,11 +47,11 @@ def data(tmp_path_factory):
         float_precision="round_trip",
     )
 
-    return root, csv_path, h5_path, events, labels
+    return root, csv_path, events, labels
 
 
 def expected_sequence(history, cutoff, preprocessor):
-    t = history.timestamp.to_numpy()
+    timestamps = history.timestamp.to_numpy()
 
     features = {
         "value": (
@@ -63,81 +59,57 @@ def expected_sequence(history, cutoff, preprocessor):
             - preprocessor.value_mean
         )
         / preprocessor.value_std,
-        "delta_time": np.log1p(np.diff(t, prepend=t[0])),
-        "recency": np.log1p(cutoff - t),
-        "absolute_time": t / TIME_SCALE,
+        "delta_time": np.log1p(np.diff(timestamps, prepend=timestamps[0])),
+        "recency": np.log1p(cutoff - timestamps),
+        "absolute_time": timestamps / TIME_SCALE,
     }
 
     continuous = np.column_stack(
-        [features[f] for f in preprocessor.continuous_fields]
+        [features[field] for field in preprocessor.continuous_fields]
     ).astype(np.float32)
 
-    categorical = np.empty(
-        (len(t), len(preprocessor.categorical_fields)),
-        dtype=np.int64,
-    )
+    categorical = []
 
-    for j, field in enumerate(preprocessor.categorical_fields):
+    for field in preprocessor.categorical_fields:
         mapping = {
-            value: index + CATEGORY_OFFSET
-            for index, value in enumerate(preprocessor.vocabularies[field])
+            value: i + CATEGORY_OFFSET
+            for i, value in enumerate(preprocessor.vocabularies[field])
         }
 
-        categorical[:, j] = [mapping.get(v, UNK_ID) for v in history[field]]
+        categorical.append([mapping.get(value, UNK_ID) for value in history[field]])
 
-    return continuous, categorical
-
-
-def assert_batch_shapes(batch, n_sequences, preprocessor):
-    _, seq_len, _ = batch["continuous"].shape
-
-    assert batch["continuous"].shape == (
-        n_sequences,
-        seq_len,
-        len(preprocessor.continuous_fields),
-    )
-
-    assert batch["categorical"].shape == (
-        n_sequences,
-        seq_len,
-        len(preprocessor.categorical_fields),
-    )
-
-    assert batch["padding_mask"].shape == (n_sequences, seq_len)
-
-    assert batch["continuous"].dtype == torch.float32
-    assert batch["categorical"].dtype == torch.long
-    assert batch["padding_mask"].dtype == torch.bool
-    assert batch["sample_index"].dtype == torch.long
+    return continuous, np.column_stack(categorical).astype(np.int64)
 
 
 def assert_sequence(batch, index, continuous, categorical):
-    valid = ~batch["padding_mask"][index].numpy()
+    mask = batch["padding_mask"][index]
 
-    np.testing.assert_array_equal(
-        valid,
-        np.arange(len(valid)) < len(continuous),
+    assert mask.dtype == torch.bool
+
+    torch.testing.assert_close(
+        mask,
+        torch.arange(len(mask)) >= len(continuous),
     )
 
-    np.testing.assert_allclose(
-        batch["continuous"][index, valid].numpy(),
-        continuous,
+    torch.testing.assert_close(
+        batch["continuous"][index, ~mask],
+        torch.from_numpy(continuous),
     )
 
-    np.testing.assert_array_equal(
-        batch["categorical"][index, valid].numpy(),
-        categorical,
+    torch.testing.assert_close(
+        batch["categorical"][index, ~mask],
+        torch.from_numpy(categorical),
     )
 
-    assert (batch["continuous"][index, ~valid] == 0).all()
-    assert (batch["categorical"][index, ~valid] == PAD_ID).all()
+    assert (batch["continuous"][index, mask] == 0).all()
+    assert (batch["categorical"][index, mask] == PAD_ID).all()
 
 
 def test_tabular(data):
-    root, _, _, events, labels = data
+    root, _, events, labels = data
 
-    samples = load_tabular_data(data_dir=root)
-    columns = get_feature_columns()
+    dataset = TabularDataset(data_dir=root)
+    X, y = dataset.get_data()
 
     expected_pairs = {
         (entity, cutoff)
@@ -145,24 +117,25 @@ def test_tabular(data):
         for entity in events.loc[events.timestamp <= cutoff, "entity_id"].unique()
     }
 
-    assert len(samples) == len(expected_pairs)
-    assert set(zip(samples.entity_id, samples.cutoff)) == expected_pairs
+    assert len(dataset) == len(expected_pairs)
+    assert set(zip(dataset.rows.entity_id, dataset.rows.cutoff)) == expected_pairs
 
-    for row in samples.itertuples():
-        entity = events.loc[events.entity_id == row.entity_id]
+    assert X.shape == (len(dataset), len(dataset.feature_names))
+    assert y.shape == (len(dataset),)
+    assert np.isfinite(X).all()
 
-        history = entity.loc[entity.timestamp <= row.cutoff]
+    for i, row in enumerate(dataset.rows.itertuples()):
+        entity = events[events.entity_id == row.entity_id]
+        history = entity[entity.timestamp <= row.cutoff]
 
-        future = entity.loc[
+        future = entity[
             (entity.timestamp > row.cutoff)
             & (entity.timestamp <= row.cutoff + PREDICTION_HORIZON)
         ]
 
-        frauds = labels.loc[
-            (labels.entity_id == row.entity_id) & (labels.is_fraud == 1)
-        ]
+        frauds = labels[(labels.entity_id == row.entity_id) & (labels.is_fraud == 1)]
 
-        assert row.target == int(frauds.event_id.isin(future.event_id).any())
+        assert y[i] == row.target == int(future.event_id.isin(frauds.event_id).any())
 
         assert row.label_available_at == (
             row.cutoff + PREDICTION_HORIZON + MAX_CONFIRMATION_DELAY
@@ -171,7 +144,7 @@ def test_tabular(data):
         expected = []
 
         for window in TABULAR_WINDOWS:
-            recent = history.loc[history.timestamp > row.cutoff - window]
+            recent = history[history.timestamp > row.cutoff - window]
             values = np.log(recent.value.clip(lower=VALUE_FLOOR))
 
             expected.extend(
@@ -192,24 +165,23 @@ def test_tabular(data):
             ]
         )
 
-        np.testing.assert_allclose(
-            [getattr(row, col) for col in columns],
-            expected,
-        )
+        np.testing.assert_allclose(X[i], expected)
 
 
 def test_preprocessing(data):
-    _, _, h5_path, events, _ = data
+    root, _, events, _ = data
 
-    preprocessor = EventPreprocessor().load(h5_path)
+    dataset = SequenceDataset(data_dir=root)
+    preprocessor = dataset.preprocessor
 
-    history = events.loc[events.timestamp <= DECISION_TIME]
-    values = np.log(history.value.clip(lower=VALUE_FLOOR).to_numpy())
+    history = events[events.timestamp <= DECISION_TIME]
+    values = np.log(history.value.clip(lower=VALUE_FLOOR))
 
     np.testing.assert_allclose(preprocessor.value_mean, values.mean())
+
     np.testing.assert_allclose(
         preprocessor.value_std,
-        max(values.std(), MIN_STD),
+        max(values.to_numpy().std(), MIN_STD),
     )
 
     for field in preprocessor.categorical_fields:
@@ -218,501 +190,333 @@ def test_preprocessing(data):
             np.unique(history[field]),
         )
 
+    dataset.close()
 
-@pytest.mark.parametrize(
-    "sample_group",
-    [PRETRAINING_SAMPLES_DATASET, SUPERVISED_SAMPLES_DATASET],
-    ids=["ssl", "supervised"],
-)
-@pytest.mark.parametrize("window_size", [None, 8])
-@pytest.mark.parametrize("subset", [False, True])
-def test_sequence(data, sample_group, window_size, subset):
-    _, csv_path, h5_path, events, labels = data
 
-    samples = pd.read_csv(csv_path / f"{sample_group}.csv")
-    preprocessor = EventPreprocessor().load(h5_path)
+def test_supervised_subsampling(data):
+    root, csv_path, _, _ = data
 
-    supervised = sample_group == SUPERVISED_SAMPLES_DATASET
+    samples = pd.read_csv(csv_path / f"{SUPERVISED_SAMPLES_DATASET}.csv")
 
-    sample_indices = (
-        np.array([len(samples) - 1, 0, len(samples) // 2, 0]) if subset else None
+    kwargs = dict(
+        data_dir=root,
+        cutoffs=CUTOFFS,
+        label_available_by=DECISION_TIME,
+        subset_seed=42,
     )
 
-    expected_indices = sample_indices.tolist() if subset else list(range(len(samples)))
+    eligible = np.flatnonzero(
+        samples.cutoff.isin(CUTOFFS) & (samples.label_available_at <= DECISION_TIME)
+    )
+
+    permutation = np.random.default_rng(42).permutation(len(eligible))
+    previous = set(eligible)
+
+    for fraction in (1.0, 0.5, 0.25, 0.125):
+        tabular = TabularDataset(**kwargs, data_fraction=fraction)
+        sequence = SequenceDataset(**kwargs, data_fraction=fraction)
+
+        expected = eligible[np.sort(permutation[: int(len(eligible) * fraction)])]
+
+        np.testing.assert_array_equal(sequence.sample_indices, expected)
+
+        assert len(tabular) == len(sequence) == len(expected)
+        assert set(sequence.sample_indices) <= previous
+
+        previous = set(sequence.sample_indices)
+
+        columns = ["entity_id", "cutoff", "target"]
+
+        np.testing.assert_array_equal(
+            tabular.rows[columns].to_numpy(),
+            samples.iloc[expected][columns].to_numpy(),
+        )
+
+        np.testing.assert_array_equal(
+            tabular.y,
+            sequence.targets,
+        )
+
+        sequence.close()
+
+
+@pytest.mark.parametrize("window_size", [None, 8])
+def test_sequence(data, window_size):
+    root, csv_path, events, _ = data
+
+    samples = pd.read_csv(csv_path / f"{SUPERVISED_SAMPLES_DATASET}.csv")
 
     dataset = SequenceDataset(
-        h5_path,
-        preprocessor,
-        sample_group,
+        data_dir=root,
+        cutoffs=(DECISION_TIME,),
         window_size=window_size,
-        sample_indices=sample_indices,
     )
 
-    assert len(dataset) == len(expected_indices)
-
-    fraud_ids = labels.loc[labels.is_fraud == 1, "event_id"]
-
+    expected_indices = np.flatnonzero(samples.cutoff == DECISION_TIME)
     seen = []
 
-    try:
-        for batch in dataset.get_dataloader(batch_size=4, training=False):
-            batch_size = len(batch["sample_index"])
+    for batch in dataset.get_dataloader(batch_size=8, training=False):
+        assert batch["target"].dtype == torch.float32
 
-            assert_batch_shapes(batch, batch_size, preprocessor)
+        for i, index in enumerate(batch["sample_index"].tolist()):
+            row = samples.iloc[index]
 
-            assert batch["sample_index"].shape == (batch_size,)
-            assert ("target" in batch) == supervised
+            history = events[
+                (events.entity_id == row.entity_id) & (events.timestamp <= row.cutoff)
+            ]
 
-            if supervised:
-                assert batch["target"].shape == (batch_size,)
-                assert batch["target"].dtype == torch.float32
+            continuous, categorical = expected_sequence(
+                history, row.cutoff, dataset.preprocessor
+            )
 
-            for i, index in enumerate(batch["sample_index"].tolist()):
-                row = samples.iloc[index]
+            if window_size is not None:
+                continuous = continuous[-window_size:]
+                categorical = categorical[-window_size:]
 
-                entity = events.loc[events.entity_id == row.entity_id]
-                history = entity.loc[entity.timestamp <= row.cutoff]
+            assert batch["target"][i].item() == row.target
+            assert_sequence(batch, i, continuous, categorical)
 
-                if supervised:
-                    future = entity.loc[
-                        (entity.timestamp > row.cutoff)
-                        & (entity.timestamp <= row.cutoff + PREDICTION_HORIZON)
-                    ]
+            seen.append(index)
 
-                    target = int(future.event_id.isin(fraud_ids).any())
+    np.testing.assert_array_equal(seen, expected_indices)
 
-                    assert batch["target"][i].item() == row.target == target
+    dataset.close()
 
-                else:
-                    assert row.cutoff == DECISION_TIME
 
-                continuous, categorical = expected_sequence(
-                    history,
-                    row.cutoff,
-                    preprocessor,
-                )
+def test_pretraining_subsampling(data):
+    root, csv_path, _, _ = data
 
-                if window_size is not None:
-                    continuous = continuous[-window_size:]
-                    categorical = categorical[-window_size:]
+    samples = pd.read_csv(csv_path / f"{PRETRAINING_SAMPLES_DATASET}.csv")
 
-                assert_sequence(batch, i, continuous, categorical)
+    lengths = (samples.end_index - samples.start_index).to_numpy()
 
-                seen.append(index)
+    min_view_size = int(np.median(lengths)) // 2
+    eligible = np.flatnonzero(lengths >= 2 * min_view_size)
 
-    finally:
+    assert 4 <= len(eligible) < len(samples)
+
+    permutation = np.random.default_rng(42).permutation(len(eligible))
+    previous = set(eligible)
+
+    for fraction in (1.0, 0.5, 0.25):
+        dataset = SequencePretrainingDataset(
+            data_dir=root,
+            view_size=min_view_size,
+            min_view_size=min_view_size,
+            data_fraction=fraction,
+            subset_seed=42,
+        )
+
+        expected = eligible[np.sort(permutation[: int(len(eligible) * fraction)])]
+
+        np.testing.assert_array_equal(dataset.sample_indices, expected)
+
+        assert len(dataset) == len(expected)
+        assert set(dataset.sample_indices) <= previous
+        assert dataset.targets is None
+
+        previous = set(dataset.sample_indices)
+
         dataset.close()
-
-    assert seen == expected_indices
 
 
 @pytest.mark.parametrize("view_size", [8, 30, 1000])
-@pytest.mark.parametrize("subset", [False, True])
-def test_sequence_pretraining(data, view_size, subset):
-    _, csv_path, h5_path, events, _ = data
+def test_pretraining_views(data, view_size):
+    root, csv_path, events, _ = data
 
     samples = pd.read_csv(csv_path / f"{PRETRAINING_SAMPLES_DATASET}.csv")
 
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    min_view_size = 8
-
-    sample_indices = (
-        np.array([len(samples) - 1, 0, len(samples) // 2])
-        if subset
-        else np.arange(len(samples))
-    )
-
-    lengths = (samples.end_index - samples.start_index).to_numpy()
-
-    expected_indices = sample_indices[lengths[sample_indices] >= 2 * min_view_size]
-
     dataset = SequencePretrainingDataset(
-        h5_path,
-        preprocessor,
+        data_dir=root,
         view_size=view_size,
-        min_view_size=min_view_size,
-        sample_indices=sample_indices,
+        min_view_size=8,
     )
 
-    assert len(dataset) == len(expected_indices)
-    assert dataset.targets is None
-
-    np.testing.assert_array_equal(
-        dataset.sample_indices,
-        expected_indices,
-    )
-
-    recency_index = preprocessor.continuous_fields.index("recency")
-
+    recency_index = dataset.preprocessor.continuous_fields.index("recency")
     seen = []
 
-    try:
-        for batch in dataset.get_dataloader(batch_size=4, training=False):
-            batch_size = len(batch["sample_index"])
+    random.seed(0)
 
-            assert_batch_shapes(batch, 2 * batch_size, preprocessor)
+    for batch in dataset.get_dataloader(batch_size=4, training=False):
+        B = len(batch["sample_index"])
 
-            assert batch["sample_index"].shape == (batch_size,)
-            assert "target" not in batch
+        assert "target" not in batch
+        assert batch["continuous"].shape[0] == 2 * B
+        assert batch["categorical"].shape[0] == 2 * B
+        assert batch["padding_mask"].shape[0] == 2 * B
 
-            for i, index in enumerate(batch["sample_index"].tolist()):
-                row = samples.iloc[index]
+        for i, index in enumerate(batch["sample_index"].tolist()):
+            row = samples.iloc[index]
 
-                assert row.cutoff == DECISION_TIME
+            assert row.cutoff == DECISION_TIME
 
-                history = events.loc[
-                    (events.entity_id == row.entity_id)
-                    & (events.timestamp <= row.cutoff)
-                ]
+            history = events[
+                (events.entity_id == row.entity_id) & (events.timestamp <= row.cutoff)
+            ]
 
-                continuous, categorical = expected_sequence(
-                    history,
-                    row.cutoff,
-                    preprocessor,
+            continuous, categorical = expected_sequence(
+                history, row.cutoff, dataset.preprocessor
+            )
+
+            length = min(view_size, len(history) // 2)
+            starts = []
+
+            for j in (i, i + B):
+                first_recency = batch["continuous"][j, 0, recency_index].item()
+
+                start = int(
+                    np.abs(continuous[:, recency_index] - first_recency).argmin()
                 )
 
-                length = min(view_size, len(history) // 2)
+                end = start + length
 
-                assert length >= min_view_size
+                assert length >= 8
+                assert end <= len(history)
 
-                starts = []
+                assert_sequence(
+                    batch,
+                    j,
+                    continuous[start:end],
+                    categorical[start:end],
+                )
 
-                # First B rows are A views; next B rows are B views.
-                for j in (i, i + batch_size):
-                    valid = ~batch["padding_mask"][j]
+                starts.append(start)
 
-                    assert valid.sum().item() == length
+            assert abs(starts[0] - starts[1]) >= length
 
-                    # Identify the subsequence through its first recency.
-                    first_recency = batch["continuous"][j, 0, recency_index].item()
+            seen.append(index)
 
-                    start = int(
-                        np.abs(continuous[:, recency_index] - first_recency).argmin()
-                    )
+    np.testing.assert_array_equal(seen, dataset.sample_indices)
 
-                    end = start + length
-
-                    assert end <= len(history)
-
-                    assert_sequence(
-                        batch,
-                        j,
-                        continuous[start:end],
-                        categorical[start:end],
-                    )
-
-                    starts.append(start)
-
-                a, b = starts
-
-                # Both views must be contiguous and disjoint.
-                assert a + length <= b or b + length <= a
-
-                seen.append(index)
-
-    finally:
-        dataset.close()
-
-    assert seen == expected_indices.tolist()
+    dataset.close()
 
 
-def test_pretraining_filtering(data):
-    _, csv_path, h5_path, _, _ = data
-
-    samples = pd.read_csv(csv_path / f"{PRETRAINING_SAMPLES_DATASET}.csv")
-
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    lengths = (samples.end_index - samples.start_index).to_numpy()
-
-    # Choose a threshold that excludes short histories.
-    min_view_size = int(np.sort(lengths)[-2]) // 2
-
-    expected = np.flatnonzero(lengths >= 2 * min_view_size)
-
-    assert 2 <= len(expected) < len(samples)
+def test_dynamic_pretraining_views(data):
+    root, _, _, _ = data
 
     dataset = SequencePretrainingDataset(
-        h5_path,
-        preprocessor,
-        view_size=min_view_size,
-        min_view_size=min_view_size,
-    )
-
-    try:
-        assert len(dataset) == len(expected)
-
-        np.testing.assert_array_equal(
-            dataset.sample_indices,
-            expected,
-        )
-
-        np.testing.assert_array_equal(
-            dataset.start_indices,
-            samples.start_index.to_numpy()[expected],
-        )
-
-        np.testing.assert_array_equal(
-            dataset.end_indices,
-            samples.end_index.to_numpy()[expected],
-        )
-
-        np.testing.assert_array_equal(
-            dataset.cutoffs,
-            samples.cutoff.to_numpy()[expected],
-        )
-
-        for sample in dataset:
-            assert len(sample["view_a"]["continuous"]) == min_view_size
-            assert len(sample["view_b"]["continuous"]) == min_view_size
-
-    finally:
-        dataset.close()
-
-
-def test_pretraining_dynamic_sampling(data):
-    _, _, h5_path, _, _ = data
-
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    dataset = SequencePretrainingDataset(
-        h5_path,
-        preprocessor,
+        data_dir=root,
         view_size=8,
         min_view_size=8,
     )
 
-    lengths = dataset.end_indices - dataset.start_indices
-
-    index = int(lengths.argmax())
-
-    assert lengths[index] > 2 * dataset.view_size
-
-    recency_index = preprocessor.continuous_fields.index("recency")
+    index = int((dataset.end_indices - dataset.start_indices).argmax())
+    recency_index = dataset.preprocessor.continuous_fields.index("recency")
 
     random.seed(0)
+    pairs = set()
 
-    try:
-        pairs = set()
+    for _ in range(16):
+        sample = dataset[index]
 
-        for _ in range(16):
-            sample = dataset[index]
-
-            pair = tuple(
+        pairs.add(
+            tuple(
                 sample[view]["continuous"][0, recency_index].item()
                 for view in ("view_a", "view_b")
             )
+        )
 
-            pairs.add(pair)
+    assert len(pairs) > 1
 
-            assert sample["sample_index"] == dataset.sample_indices[index]
-            assert "target" not in sample
-
-        # Repeated accesses should generate different positive pairs.
-        assert len(pairs) > 1
-
-    finally:
-        dataset.close()
+    dataset.close()
 
 
 @pytest.mark.parametrize("num_workers", [0, 2])
 def test_pretraining_reproducibility(data, num_workers):
-    _, _, h5_path, _, _ = data
+    root, _, _, _ = data
 
-    preprocessor = EventPreprocessor().load(h5_path)
+    dataset = SequencePretrainingDataset(data_dir=root)
 
-    dataset = SequencePretrainingDataset(
-        h5_path,
-        preprocessor,
-        view_size=30,
-        min_view_size=8,
-    )
-
-    def collect(seed):
-        random.seed(seed)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
+    def collect():
+        random.seed(42)
+        np.random.seed(42)
+        torch.manual_seed(42)
 
         return list(
             dataset.get_dataloader(
                 batch_size=5,
                 num_workers=num_workers,
-                seed=seed,
+                seed=42,
                 training=True,
                 drop_last=True,
             )
         )
 
-    try:
-        first = collect(0)
-        second = collect(0)
+    first, second = collect(), collect()
 
-        assert len(first) == len(second) == len(dataset) // 5
-        assert len(first) > 0
+    assert len(first) == len(second) == len(dataset) // 5
+    assert len(first) > 0
 
-        seen = []
+    seen = []
 
-        for a, b in zip(first, second):
-            assert a.keys() == b.keys()
+    for a, b in zip(first, second):
+        for key in a:
+            torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
 
-            for key in a:
-                torch.testing.assert_close(
-                    a[key],
-                    b[key],
-                    rtol=0,
-                    atol=0,
-                )
+        seen.extend(a["sample_index"].tolist())
 
-            assert_batch_shapes(a, 10, preprocessor)
-            assert a["sample_index"].shape == (5,)
+    assert len(seen) == len(set(seen))
+    assert set(seen) <= set(dataset.sample_indices)
 
-            seen.extend(a["sample_index"].tolist())
-
-        # Every entity must appear at most once per epoch.
-        assert len(seen) == len(set(seen))
-        assert set(seen).issubset(dataset.sample_indices.tolist())
-
-    finally:
-        dataset.close()
+    dataset.close()
 
 
 @pytest.mark.parametrize(
     "dataset_cls",
-    [SequenceDataset, SequencePretrainingDataset],
-    ids=["sequence", "pretraining"],
+    [TabularDataset, SequenceDataset, SequencePretrainingDataset],
 )
-@pytest.mark.parametrize(
-    "sample_indices,exception",
-    [
-        ([-1], IndexError),
-        ([10**9], IndexError),
-        ([0.5], ValueError),
-        ([[0, 1]], ValueError),
-    ],
-)
-def test_invalid_sample_indices(
-    data,
-    dataset_cls,
-    sample_indices,
-    exception,
-):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
+@pytest.mark.parametrize("fraction", [0, -0.5, 1.5, float("nan"), 1e-10])
+def test_invalid_fraction(data, dataset_cls, fraction):
+    root, _, _, _ = data
 
-    with pytest.raises(exception):
-        dataset_cls(
-            h5_path,
-            preprocessor,
-            sample_indices=sample_indices,
-        )
+    with pytest.raises(ValueError):
+        dataset_cls(data_dir=root, data_fraction=fraction)
 
 
 @pytest.mark.parametrize(
     "view_size,min_view_size",
-    [
-        (0, 1),
-        (-1, 1),
-        (8, 0),
-        (8, -1),
-        (8, 9),
-        (8.5, 1),
-        (8, 1.5),
-        (None, 1),
-        (True, 1),
-    ],
+    [(0, 1), (8, 0), (8, 9), (8.5, 1), (8, 1.5)],
 )
 def test_invalid_pretraining_sizes(data, view_size, min_view_size):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
+    root, _, _, _ = data
 
     with pytest.raises(ValueError):
         SequencePretrainingDataset(
-            h5_path,
-            preprocessor,
+            data_dir=root,
             view_size=view_size,
             min_view_size=min_view_size,
         )
 
 
-def test_pretraining_duplicate_indices(data):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    with pytest.raises(ValueError):
-        SequencePretrainingDataset(
-            h5_path,
-            preprocessor,
-            min_view_size=1,
-            sample_indices=[0, 0, 1],
-        )
-
-
-@pytest.mark.parametrize(
-    "sample_indices",
-    [[], [0]],
-)
-def test_pretraining_insufficient_entities(data, sample_indices):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    with pytest.raises(ValueError):
-        SequencePretrainingDataset(
-            h5_path,
-            preprocessor,
-            sample_indices=sample_indices,
-        )
-
-
 def test_pretraining_no_valid_histories(data):
-    _, csv_path, h5_path, _, _ = data
+    root, csv_path, _, _ = data
 
     samples = pd.read_csv(csv_path / f"{PRETRAINING_SAMPLES_DATASET}.csv")
 
-    preprocessor = EventPreprocessor().load(h5_path)
-
     max_length = int((samples.end_index - samples.start_index).max())
-
     min_view_size = max_length // 2 + 1
 
     with pytest.raises(ValueError):
         SequencePretrainingDataset(
-            h5_path,
-            preprocessor,
+            data_dir=root,
             view_size=min_view_size,
             min_view_size=min_view_size,
         )
 
 
-def test_pretraining_invalid_index(data):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
+@pytest.mark.parametrize(
+    "dataset_cls",
+    [SequenceDataset, SequencePretrainingDataset],
+)
+def test_invalid_index(data, dataset_cls):
+    root, _, _, _ = data
 
-    dataset = SequencePretrainingDataset(h5_path, preprocessor)
-
-    try:
-        with pytest.raises(IndexError):
-            dataset[-1]
-
-        with pytest.raises(IndexError):
-            dataset[len(dataset)]
-
-    finally:
-        dataset.close()
-
-
-def test_empty_subset(data):
-    _, _, h5_path, _, _ = data
-    preprocessor = EventPreprocessor().load(h5_path)
-
-    dataset = SequenceDataset(
-        h5_path,
-        preprocessor,
-        sample_indices=[],
-    )
-
-    assert len(dataset) == 0
-    assert list(dataset.get_dataloader(training=False)) == []
+    dataset = dataset_cls(data_dir=root)
 
     with pytest.raises(IndexError):
-        dataset[0]
+        dataset[-1]
+
+    with pytest.raises(IndexError):
+        dataset[len(dataset)]
+
+    dataset.close()

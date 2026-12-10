@@ -1,37 +1,31 @@
 """Independent self-supervised sequence pretraining experiments."""
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from torch import nn
 
 from ..config import (
+    PROJECT_ROOT,
     DATA_DIR,
     DECISION_TIME,
     DEFAULT_SEED,
+    DEFAULT_DATA_FRACTION,
     DEFAULT_NUM_WORKERS,
 )
-from ..data import EventPreprocessor, get_h5_path, SequencePretrainingDataset
+from ..data import SequencePretrainingDataset, get_h5_path
 from ..models import SequenceModel, ProjectionHead
 from ..trainers import (
     SequencePretrainer,
     SequencePretrainerConfig,
     save_loss_plots,
 )
-from .sequence_training import (
-    build_sequence_model,
+from ..utils import save_json, file_signature
+from .utils import (
     seed_everything,
+    preprocessing_metadata,
+    prepare_run,
 )
-
-
-def _save_json(path, data):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(data, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
-    temporary.replace(path)
 
 
 @dataclass
@@ -50,6 +44,8 @@ class SequencePretraining:
     seed: int = DEFAULT_SEED
     data_seed: int = DEFAULT_SEED
     data_dir: Path = DATA_DIR
+    data_fraction: float = DEFAULT_DATA_FRACTION
+    subset_seed: int = DEFAULT_SEED
 
     batch_size: int = 128
     num_workers: int = DEFAULT_NUM_WORKERS
@@ -57,7 +53,8 @@ class SequencePretraining:
     save_interval: int = 20
 
     def get_config(self) -> dict:
-        config = {
+        return {
+            "stage": "pretraining",
             "model": self.model_cls.__name__,
             "objective": self.objective_cls.__name__,
             "model_params": {
@@ -67,128 +64,65 @@ class SequencePretraining:
             "projector_params": dict(self.projector_params),
             "objective_params": dict(self.objective_params),
             "trainer_params": {
-                **self.trainer_params,
                 "verbose": False,
+                "epochs": 100,
+                **self.trainer_params,
             },
             "data_params": dict(self.data_params),
             "seed": self.seed,
             "data_seed": self.data_seed,
-            "data_dir": str(Path(self.data_dir).resolve()),
+            "data_dir": str((PROJECT_ROOT / self.data_dir).resolve()),
+            "data_fraction": self.data_fraction,
+            "subset_seed": self.subset_seed,
             "decision_time": DECISION_TIME,
+            "dataset_signature": file_signature(
+                get_h5_path(seed=self.data_seed, data_dir=self.data_dir)
+            ),
             "batch_size": self.batch_size,
             "num_workers": self.num_workers,
             "save_interval": self.save_interval,
         }
 
-        # Normalize tuples and other JSON-compatible values.
-        return json.loads(json.dumps(config, allow_nan=False))
-
-    def prepare(self, override=False) -> dict | None:
-        """Prepare the trial or return its completed results."""
-
+    def run(self, override=False) -> dict:
         if self.batch_size < 2 or self.num_workers < 0:
             raise ValueError("Invalid batch size or number of workers.")
 
         if type(self.save_interval) is not int or self.save_interval < 1:
             raise ValueError("save_interval must be a positive integer.")
 
-        epochs = self.trainer_params.get("epochs", 100)
+        save_dir = Path(self.save_dir).resolve()
+        config = self.get_config()
+
+        epochs = config["trainer_params"]["epochs"]
 
         if type(epochs) is not int or epochs < 1:
             raise ValueError("epochs must be a positive integer.")
 
-        save_dir = Path(self.save_dir).resolve()
-        save_dir.mkdir(parents=True, exist_ok=True)
-
-        config = self.get_config()
-        config_path = save_dir / "config.json"
-        results_path = save_dir / "results.json"
-
-        expected = [
-            save_dir / f"checkpoint_epoch_{epoch}.pt"
-            for epoch in range(
-                self.save_interval,
-                epochs + 1,
-                self.save_interval,
-            )
-        ]
-
-        expected.extend(
-            [
-                save_dir / "checkpoint_last.pt",
-                save_dir / "losses.pdf",
-            ]
-        )
-
-        generated = [
-            results_path,
-            save_dir / "results.tmp",
-            save_dir / "config.tmp",
-            save_dir / "losses.pdf",
-            *save_dir.glob("checkpoint*.pt"),
-            *save_dir.glob("checkpoint*.pt.tmp"),
-        ]
-
-        if not override:
-            if config_path.exists():
-                existing = json.loads(config_path.read_text(encoding="utf-8"))
-
-                if existing != config:
-                    raise ValueError(
-                        f"Configuration mismatch in {save_dir}. "
-                        "Use --override or another save directory."
-                    )
-
-                if results_path.is_file() and all(
-                    path.is_file() and path.stat().st_size > 0 for path in expected
-                ):
-                    try:
-                        results = json.loads(results_path.read_text(encoding="utf-8"))
-
-                        if (
-                            results.get("epochs_trained") == epochs
-                            and len(results.get("history", [])) == epochs
-                        ):
-                            return results
-
-                    except (ValueError, TypeError, AttributeError):
-                        pass
-
-            elif any(path.exists() for path in generated):
-                raise ValueError(
-                    f"Existing artifacts without configuration in {save_dir}. "
-                    "Use --override or another save directory."
+        artifacts = [
+            "checkpoint_last.pt",
+            "losses.pdf",
+            *(
+                f"checkpoint_epoch_{epoch}.pt"
+                for epoch in range(
+                    self.save_interval,
+                    epochs + 1,
+                    self.save_interval,
                 )
+            ),
+        ]
 
-        # Remove stale generated artifacts before restarting.
-        for path in generated:
-            path.unlink(missing_ok=True)
-
-        _save_json(config_path, config)
-
-        return None
-
-    def run(self) -> dict:
-        cached = self.prepare()
+        cached = prepare_run(save_dir, config, artifacts, override)
 
         if cached is not None:
             return cached
 
         seed_everything(self.seed)
 
-        save_dir = Path(self.save_dir).resolve()
-        results_path = save_dir / "results.json"
-
-        h5_path = get_h5_path(
-            seed=self.data_seed,
-            data_dir=self.data_dir,
-        )
-
-        preprocessor = EventPreprocessor().load(h5_path)
-
         dataset = SequencePretrainingDataset(
-            h5_path,
-            preprocessor,
+            data_dir=self.data_dir,
+            data_seed=self.data_seed,
+            data_fraction=self.data_fraction,
+            subset_seed=self.subset_seed,
             **self.data_params,
         )
 
@@ -196,15 +130,13 @@ class SequencePretraining:
             if len(dataset) < self.batch_size:
                 raise ValueError("Dataset contains fewer entities than batch_size.")
 
-            model_params = {
-                **self.model_params,
-                "output_dim": None,
-            }
+            preprocessor = dataset.preprocessor
 
-            encoder = build_sequence_model(
-                model_cls=self.model_cls,
-                preprocessor=preprocessor,
-                model_params=model_params,
+            encoder = self.model_cls(
+                vocabulary_sizes=preprocessor.vocabulary_sizes,
+                categorical_fields=preprocessor.categorical_fields,
+                n_continuous=len(preprocessor.continuous_fields),
+                **config["model_params"],
             )
 
             objective = self.objective_cls(
@@ -224,17 +156,12 @@ class SequencePretraining:
 
             projector = ProjectionHead(**projector_params)
 
-            trainer_params = {
-                **self.trainer_params,
-                "verbose": False,
-            }
-
             trainer = SequencePretrainer(
                 SequencePretrainerConfig(
                     encoder=encoder,
                     projector=projector,
                     objective=objective,
-                    **trainer_params,
+                    **config["trainer_params"],
                 )
             )
 
@@ -249,20 +176,10 @@ class SequencePretraining:
             )
 
             metadata = {
-                **self.get_config(),
+                **config,
                 "projector_params": projector_params,
+                "preprocessing": preprocessing_metadata(preprocessor),
                 "n_train_samples": len(dataset),
-                "preprocessing": {
-                    "categorical_fields": preprocessor.categorical_fields,
-                    "continuous_fields": preprocessor.continuous_fields,
-                    "time_scale": preprocessor.time_scale,
-                    "value_mean": float(preprocessor.value_mean),
-                    "value_std": float(preprocessor.value_std),
-                    "value_floor": float(preprocessor.value_floor),
-                    "vocabularies": {
-                        k: v.tolist() for k, v in preprocessor.vocabularies.items()
-                    },
-                },
             }
 
             checkpoints = []
@@ -314,14 +231,13 @@ class SequencePretraining:
 
             results = {
                 **metadata,
+                **result,
                 "checkpoint_path": str(checkpoint_path),
                 "checkpoints": checkpoints,
                 "losses_path": str(losses_path),
-                **result,
             }
 
-            # Written last: indicates successful completion.
-            _save_json(results_path, results)
+            save_json(save_dir / "results.json", results)
 
             return results
 

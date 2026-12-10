@@ -1,11 +1,9 @@
 """Downstream adaptation of pretrained sequence encoders."""
 
-from copy import deepcopy
-
 import torch
 from torch import nn
 
-from ..config import DECISION_TIME
+from ..config import DECISION_TIME, CATEGORY_OFFSET
 from .sequence_model import SequenceModel
 from .gru_model import GRUModel
 from .transformer_model import TransformerModel
@@ -14,15 +12,12 @@ from .lora import LoRAWeight
 
 def load_pretrained_encoder(
     checkpoint_path,
-    preprocessor,
     data_seed,
     model_cls=None,
     checkpoint_epoch=None,
     dropout=None,
 ):
-    """Reconstruct and validate a pretrained sequence encoder."""
-
-    from ..tuning.sequence_training import build_sequence_model
+    """Reconstruct a pretrained sequence encoder from checkpoint metadata."""
 
     checkpoint = torch.load(
         checkpoint_path,
@@ -54,29 +49,20 @@ def load_pretrained_encoder(
 
     saved = metadata["preprocessing"]
 
-    if (
-        tuple(saved["categorical_fields"]) != tuple(preprocessor.categorical_fields)
-        or tuple(saved["continuous_fields"]) != tuple(preprocessor.continuous_fields)
-        or saved["time_scale"] != preprocessor.time_scale
-        or saved["value_mean"] != preprocessor.value_mean
-        or saved["value_std"] != preprocessor.value_std
-        or saved["value_floor"] != preprocessor.value_floor
-        or saved["vocabularies"]
-        != {k: v.tolist() for k, v in preprocessor.vocabularies.items()}
-    ):
-        raise ValueError("Checkpoint preprocessing mismatch.")
-
-    model_params = deepcopy(metadata["model_params"])
+    model_params = dict(metadata["model_params"])
     model_params["output_dim"] = None
 
     if dropout is not None:
         model_params["dropout"] = dropout
-        model_params["embedding_params"]["dropout"] = dropout
 
-    model = build_sequence_model(
-        model_cls=model_cls,
-        preprocessor=preprocessor,
-        model_params=model_params,
+    model = model_cls(
+        vocabulary_sizes={
+            field: len(vocab) + CATEGORY_OFFSET
+            for field, vocab in saved["vocabularies"].items()
+        },
+        categorical_fields=tuple(saved["categorical_fields"]),
+        n_continuous=len(saved["continuous_fields"]),
+        **model_params,
     )
 
     model.load_state_dict(

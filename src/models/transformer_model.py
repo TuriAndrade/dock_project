@@ -5,7 +5,6 @@ import math
 import torch
 from torch import nn
 
-from .sequence_embedder import SequenceEmbedder
 from .sequence_model import SequenceModel
 from .lora import register_lora
 
@@ -29,7 +28,12 @@ def sinusoidal_encoding(x: torch.Tensor, base: float = 10000.0) -> torch.Tensor:
 class TransformerModel(SequenceModel):
     def __init__(
         self,
-        sequence_embedder: SequenceEmbedder,
+        vocabulary_sizes: dict[str, int],
+        categorical_fields: tuple[str, ...],
+        categorical_dims: dict[str, int],
+        n_continuous: int,
+        model_dim: int = 64,
+        continuous_dim: int = 16,
         sequence_pooling: str = "mean",
         num_layers: int = 2,
         num_heads: int = 4,
@@ -41,14 +45,19 @@ class TransformerModel(SequenceModel):
         output_dim: int | None = 1,
     ) -> None:
         super().__init__(
-            sequence_embedder=sequence_embedder,
-            dropout=dropout,
+            vocabulary_sizes=vocabulary_sizes,
+            categorical_fields=categorical_fields,
+            categorical_dims=categorical_dims,
+            n_continuous=n_continuous,
+            model_dim=model_dim,
+            continuous_dim=continuous_dim,
             sequence_pooling=sequence_pooling,
+            dropout=dropout,
             head_hidden_dim=head_hidden_dim,
             output_dim=output_dim,
         )
 
-        if num_heads < 1 or self.model_dim % num_heads:
+        if num_heads < 1 or model_dim % num_heads:
             raise ValueError("model_dim must be divisible by a positive num_heads.")
 
         if num_layers < 1 or ffn_ratio < 1:
@@ -62,9 +71,9 @@ class TransformerModel(SequenceModel):
         self.layers = nn.ModuleList(
             [
                 nn.TransformerEncoderLayer(
-                    d_model=self.model_dim,
+                    d_model=model_dim,
                     nhead=num_heads,
-                    dim_feedforward=self.model_dim * ffn_ratio,
+                    dim_feedforward=model_dim * ffn_ratio,
                     dropout=dropout,
                     activation="gelu",
                     batch_first=True,
@@ -74,7 +83,7 @@ class TransformerModel(SequenceModel):
             ]
         )
 
-        self.norm = nn.LayerNorm(self.model_dim) if norm_first else nn.Identity()
+        self.norm = nn.LayerNorm(model_dim) if norm_first else nn.Identity()
 
     def _contextualize(
         self,

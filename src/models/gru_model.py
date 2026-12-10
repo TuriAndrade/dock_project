@@ -7,7 +7,6 @@ from torch.nn.utils.rnn import (
     pad_packed_sequence,
 )
 
-from .sequence_embedder import SequenceEmbedder
 from .sequence_model import SequenceModel
 from .lora import register_lora
 
@@ -15,7 +14,12 @@ from .lora import register_lora
 class GRUModel(SequenceModel):
     def __init__(
         self,
-        sequence_embedder: SequenceEmbedder,
+        vocabulary_sizes: dict[str, int],
+        categorical_fields: tuple[str, ...],
+        categorical_dims: dict[str, int],
+        n_continuous: int,
+        model_dim: int = 64,
+        continuous_dim: int = 16,
         sequence_pooling: str = "last",
         num_layers: int = 1,
         dropout: float = 0.1,
@@ -23,16 +27,21 @@ class GRUModel(SequenceModel):
         output_dim: int | None = 1,
     ) -> None:
         super().__init__(
-            sequence_embedder=sequence_embedder,
-            dropout=dropout,
+            vocabulary_sizes=vocabulary_sizes,
+            categorical_fields=categorical_fields,
+            categorical_dims=categorical_dims,
+            n_continuous=n_continuous,
+            model_dim=model_dim,
+            continuous_dim=continuous_dim,
             sequence_pooling=sequence_pooling,
+            dropout=dropout,
             head_hidden_dim=head_hidden_dim,
             output_dim=output_dim,
         )
 
         self.gru = nn.GRU(
-            input_size=self.model_dim,
-            hidden_size=self.model_dim,
+            input_size=model_dim,
+            hidden_size=model_dim,
             num_layers=num_layers,
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0.0,

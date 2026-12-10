@@ -12,7 +12,12 @@ from .sequence_pooling import SequencePooling
 class SequenceModel(nn.Module, ABC):
     def __init__(
         self,
-        sequence_embedder: SequenceEmbedder,
+        vocabulary_sizes: dict[str, int],
+        categorical_fields: tuple[str, ...],
+        categorical_dims: dict[str, int],
+        n_continuous: int,
+        model_dim: int = 64,
+        continuous_dim: int = 16,
         sequence_pooling: str = "mean",
         dropout: float = 0.1,
         head_hidden_dim: int | None = None,
@@ -20,11 +25,21 @@ class SequenceModel(nn.Module, ABC):
     ) -> None:
         super().__init__()
 
-        self.sequence_embedder = sequence_embedder
-        self.model_dim = sequence_embedder.model_dim
-        self.sequence_pooling = SequencePooling(self.model_dim, sequence_pooling)
+        self.model_dim = model_dim
 
-        hidden_dim = self.model_dim if head_hidden_dim is None else head_hidden_dim
+        self.sequence_embedder = SequenceEmbedder(
+            vocabulary_sizes=vocabulary_sizes,
+            categorical_fields=categorical_fields,
+            categorical_dims=categorical_dims,
+            n_continuous=n_continuous,
+            model_dim=model_dim,
+            continuous_dim=continuous_dim,
+            dropout=dropout,
+        )
+
+        self.sequence_pooling = SequencePooling(model_dim, sequence_pooling)
+
+        hidden_dim = model_dim if head_hidden_dim is None else head_hidden_dim
 
         self.head = (
             nn.Identity()

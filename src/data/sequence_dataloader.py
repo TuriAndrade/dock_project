@@ -4,7 +4,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import torch
-
+from copy import copy
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, Sampler
 
@@ -14,7 +14,6 @@ from ..config import (
     H5_FILENAME,
     EVENTS_DATASET,
     PREPROCESSING_DATASET,
-    PRETRAINING_SAMPLES_DATASET,
     SUPERVISED_SAMPLES_DATASET,
     CATEGORICAL_FIELDS,
     CONTINUOUS_FIELDS,
@@ -26,6 +25,7 @@ from ..config import (
     SEQUENCE_WINDOW_SIZE,
     H5_CACHE_SIZE_BYTES,
     DEFAULT_SEED,
+    DEFAULT_DATA_FRACTION,
     DEFAULT_BATCH_SIZE,
     DEFAULT_NUM_WORKERS,
     DEFAULT_PIN_MEMORY,
@@ -33,6 +33,7 @@ from ..config import (
     DEFAULT_PREFETCH_FACTOR,
     DEFAULT_MULTIPROCESSING_CONTEXT,
 )
+from .utils import subsample_indices
 
 
 def get_h5_path(seed=DEFAULT_SEED, data_dir=DATA_DIR) -> Path:
@@ -167,66 +168,57 @@ class DistributedEvalSampler(Sampler[int]):
 
 
 class SequenceDataset(Dataset):
+    sample_group = SUPERVISED_SAMPLES_DATASET
+
     def __init__(
         self,
-        h5_path,
-        preprocessor,
-        sample_group=PRETRAINING_SAMPLES_DATASET,
+        data_dir=DATA_DIR,
+        data_seed=DEFAULT_SEED,
+        cutoffs=None,
+        label_available_by=None,
+        data_fraction=DEFAULT_DATA_FRACTION,
+        subset_seed=DEFAULT_SEED,
         window_size=SEQUENCE_WINDOW_SIZE,
         cache_size_bytes=H5_CACHE_SIZE_BYTES,
-        sample_indices=None,
     ):
         if window_size is not None and (
             type(window_size) is not int or window_size <= 0
         ):
             raise ValueError("window_size must be a positive integer or None.")
 
-        if sample_group not in (
-            PRETRAINING_SAMPLES_DATASET,
-            SUPERVISED_SAMPLES_DATASET,
-        ):
-            raise ValueError("Invalid sample group.")
-
-        if preprocessor.value_mean is None:
-            raise ValueError("Load the preprocessor first.")
-
-        self.h5_path = Path(h5_path).resolve()
-        self.preprocessor = preprocessor
-        self.sample_group = sample_group
+        self.h5_path = get_h5_path(seed=data_seed, data_dir=data_dir).resolve()
+        self.preprocessor = EventPreprocessor().load(self.h5_path)
         self.window_size = window_size
         self.cache_size_bytes = cache_size_bytes
 
         self._h5 = self._events = None
 
         with h5py.File(self.h5_path, "r") as h5:
-            group = h5[sample_group]
-            n_samples = len(group["cutoff"])
+            group = h5[self.sample_group]
+            sample_cutoffs = group["cutoff"][:]
+            valid = np.ones(len(sample_cutoffs), dtype=bool)
 
-            if sample_indices is None:
-                self.sample_indices = np.arange(n_samples, dtype=np.int64)
-                selection = slice(None)
+            if cutoffs is not None:
+                valid &= np.isin(sample_cutoffs, cutoffs)
 
-            else:
-                indices = np.asarray(sample_indices)
+            if label_available_by is not None:
+                valid &= group["label_available_at"][:] <= label_available_by
 
-                if indices.ndim != 1 or (
-                    indices.size and not np.issubdtype(indices.dtype, np.integer)
-                ):
-                    raise ValueError("sample_indices must be a 1D integer array.")
+            self.sample_indices = subsample_indices(
+                np.flatnonzero(valid),
+                data_fraction=data_fraction,
+                seed=subset_seed,
+            )
 
-                if np.any(indices < 0) or np.any(indices >= n_samples):
-                    raise IndexError("sample_indices out of bounds.")
-
-                self.sample_indices = indices.astype(np.int64, copy=True)
-                selection = self.sample_indices
+            selection = self.sample_indices
 
             self.start_indices = group["start_index"][:][selection]
             self.end_indices = group["end_index"][:][selection]
-            self.cutoffs = group["cutoff"][:][selection]
+            self.cutoffs = sample_cutoffs[selection]
 
             self.targets = (
                 group["target"][:][selection]
-                if sample_group == SUPERVISED_SAMPLES_DATASET
+                if self.sample_group == SUPERVISED_SAMPLES_DATASET
                 else None
             )
 
@@ -383,12 +375,44 @@ class SequenceDataset(Dataset):
     def _get_collate_fn(self):
         return collate_sequences
 
+    def concat(self, other):
+        if (
+            type(self) is not type(other)
+            or self.h5_path != other.h5_path
+            or self.window_size != other.window_size
+        ):
+            raise ValueError("Incompatible sequence datasets.")
+
+        dataset = copy(self)
+
+        dataset.sample_indices = np.concatenate(
+            [self.sample_indices, other.sample_indices]
+        )
+        dataset.start_indices = np.concatenate(
+            [self.start_indices, other.start_indices]
+        )
+        dataset.end_indices = np.concatenate([self.end_indices, other.end_indices])
+        dataset.cutoffs = np.concatenate([self.cutoffs, other.cutoffs])
+        dataset.targets = (
+            np.concatenate([self.targets, other.targets])
+            if self.targets is not None
+            else None
+        )
+
+        dataset.n_samples = len(dataset.sample_indices)
+
+        return dataset
+
 
 def collate_sequences(batch):
     continuous = [item["continuous"] for item in batch]
     lengths = torch.tensor([len(x) for x in continuous])
 
-    continuous = pad_sequence(continuous, batch_first=True, padding_value=0.0)
+    continuous = pad_sequence(
+        continuous,
+        batch_first=True,
+        padding_value=0.0,
+    )
 
     categorical = pad_sequence(
         [item["categorical"] for item in batch],
